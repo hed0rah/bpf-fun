@@ -60,6 +60,11 @@ Then read the small tools, roughly in this order: `new_processes`, `tcp_connect`
 The scopes come last. `io_scope`, `mem_scope` and `net_scope` are 450 to 680 lines each and combine
 several probes, in-kernel filtering and a refreshing dashboard.
 
+`xdp_drop_list.py` is the one script that changes what the kernel does instead of watching it. It
+attaches to a network interface and drops packets from listed sources. Its docstring sets up a
+veth pair in a throwaway network namespace to run it against; it refuses a physical NIC unless
+you pass `--allow-physical`.
+
 ## Tools
 
 | Script | Question it answers | Example |
@@ -77,6 +82,7 @@ several probes, in-kernel filtering and a refreshing dashboard.
 | `io_scope.py` | Same question as file_watcher, as a dashboard with ignore lists and sorting. | `sudo python3 io_scope.py --quiet --summary 10` |
 | `mem_scope.py` | Which processes map memory, grow the heap and take page faults? | `sudo python3 mem_scope.py --sort growth --top 10` |
 | `net_scope.py` | Per process and destination: bytes, connection count and handshake latency. | `sudo python3 net_scope.py --comm java --sort lat` |
+| `xdp_drop_list.py` | What does dropping a packet at XDP, before the kernel builds an sk_buff, look like? Run it on a veth pair, not your real NIC. | `sudo python3 xdp_drop_list.py xdp0 --drop 192.0.2.2` |
 | `file_walker.py` | Not a tracer. Reads files slowly so `file_watcher` and `io_scope` have something to show. | `python3 file_walker.py /etc` |
 
 Scripts with options take `-h`. Sample output, trimmed (addresses replaced with documentation ranges):
