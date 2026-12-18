@@ -51,16 +51,19 @@ int trace_udp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg) 
     // Try to read the DNS payload from the iovec
     struct iov_iter *iter = &msg->msg_iter;
 
-    // Read from the first iovec
-    if (iter->__iov != NULL) {
-        struct iovec iov;
+    // a single user buffer (send, sendto) is ITER_UBUF with the iovec stored
+    // inline; ITER_IOVEC (sendmsg with an iovec array) points to the array
+    struct iovec iov = {};
+    if (iter->iter_type == ITER_UBUF)
+        iov = iter->__ubuf_iovec;
+    else if (iter->iter_type == ITER_IOVEC)
         bpf_probe_read_kernel(&iov, sizeof(iov), iter->__iov);
-        if (iov.iov_base != NULL) {
-            u32 len = iov.iov_len;
-            if (len > 64) len = 64;
-            evt.payload_len = len;
-            bpf_probe_read_user(evt.payload, len, iov.iov_base);
-        }
+
+    if (iov.iov_base != NULL) {
+        u32 len = iov.iov_len;
+        if (len > 64) len = 64;
+        evt.payload_len = len;
+        bpf_probe_read_user(evt.payload, len, iov.iov_base);
     }
 
     events.perf_submit(ctx, &evt, sizeof(evt));
@@ -68,7 +71,10 @@ int trace_udp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg) 
 }
 """
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 b.attach_kprobe(event="udp_sendmsg", fn_name="trace_udp_sendmsg")
 
 def inet_ntoa(addr):
