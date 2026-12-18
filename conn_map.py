@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live connection map — shows all TCP connections grouped by destination.
+"""Live connection map: all TCP connections grouped by destination.
 
 Periodically snapshots active connections and shows a summary:
 which processes are talking to which IPs/ports, with byte counts.
@@ -45,7 +45,7 @@ struct val_t {
 
 BPF_HASH(conn_map, struct key_t, struct val_t, 10240);
 
-// Helper to fill a key from a sock — all reads go through bpf_probe_read
+// helper to fill a key from a sock; all reads go through bpf_probe_read
 static inline int fill_key(struct sock *sk, struct key_t *key) {
     u16 family = 0;
     bpf_probe_read_kernel(&family, sizeof(family), &sk->__sk_common.skc_family);
@@ -93,7 +93,10 @@ int trace_tcp_cleanup_rbuf(struct pt_regs *ctx, struct sock *sk, int copied) {
 }
 """
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 b.attach_kprobe(event="tcp_sendmsg", fn_name="trace_tcp_sendmsg")
 b.attach_kprobe(event="tcp_cleanup_rbuf", fn_name="trace_tcp_cleanup_rbuf")
 
@@ -116,7 +119,7 @@ def fmt_bytes(n):
         return f"{n/1024:.1f}K"
     return f"{n}B"
 
-print(f"Connection map — refreshing every {args.interval}s" +
+print(f"Connection map, refreshing every {args.interval}s" +
       (f" (filtering: {args.comm})" if args.comm else "") +
       "... Ctrl-C to stop\n")
 
@@ -141,7 +144,7 @@ try:
 
         ts = time.strftime("%H:%M:%S")
         print(f"\n{'═'*90}")
-        print(f"  CONNECTION MAP — {ts}")
+        print(f"  CONNECTION MAP  {ts}")
         print(f"{'═'*90}")
         print(f"  {'COMM':<16} {'PID':<8} {'DESTINATION':<26} {'SERVICE':<10} "
               f"{'TX':>8} {'RX':>8} {'CALLS':>7}")

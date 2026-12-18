@@ -191,7 +191,10 @@ if args.comm:
 bpf_text = bpf_text.replace("FILTER_PID", filter_pid)
 bpf_text = bpf_text.replace("FILTER_COMM", filter_comm)
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 
 # ---------------------------------------------------------------------------
 # Formatting

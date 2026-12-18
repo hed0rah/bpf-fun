@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace all outbound TCP connections — shows what your processes are connecting to.
+"""Trace outbound TCP connections: what your processes are connecting to.
 
 Usage:
     sudo python3 tcp_connect.py              # all processes
@@ -78,7 +78,10 @@ int trace_connect_return(struct pt_regs *ctx) {
 }
 """
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 b.attach_kprobe(event="tcp_v4_connect", fn_name="trace_connect_entry")
 b.attach_kretprobe(event="tcp_v4_connect", fn_name="trace_connect_return")
 

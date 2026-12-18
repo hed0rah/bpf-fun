@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""net_scope — Real-time TCP connection visibility with eBPF.
+"""net_scope: real-time TCP connection visibility with eBPF.
 
 Combines connection mapping, byte tracking (TX/RX), handshake latency (p95/avg),
 connection counting, reverse DNS, and new-destination highlighting into one
@@ -296,7 +296,10 @@ int trace_close(struct pt_regs *ctx, struct sock *sk) {
 # Load BPF and attach probes
 # ---------------------------------------------------------------------------
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 
 b.attach_kprobe(event="tcp_v4_connect", fn_name="trace_connect_entry")
 b.attach_kprobe(event="tcp_finish_connect", fn_name="trace_finish_connect")
