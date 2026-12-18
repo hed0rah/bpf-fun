@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace all new process executions (execve syscall) on arm64."""
+"""Trace all new process executions (execve syscall)."""
 
 from bcc import BPF
 from time import strftime
@@ -29,7 +29,8 @@ int trace_execve(struct pt_regs *ctx) {
 """
 
 b = BPF(text=prog)
-b.attach_kprobe(event="__arm64_sys_execve", fn_name="trace_execve")
+# the syscall symbol is arch-specific (__x64_sys_execve, __arm64_sys_execve)
+b.attach_kprobe(event=b.get_syscall_fnname("execve"), fn_name="trace_execve")
 
 print("%-9s %-7s %-7s %s" % ("TIME", "PID", "PPID", "COMM"))
 
