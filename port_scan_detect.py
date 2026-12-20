@@ -27,7 +27,8 @@ args = parser.parse_args()
 bpf_text = r"""
 #include <uapi/linux/ptrace.h>
 #include <net/sock.h>
-#include <net/inet_sock.h>
+#include <linux/ip.h>
+#include <net/rstreason.h>   // enum used by the tcp_send_reset tracepoint
 
 struct event_t {
     u32 pid;
@@ -39,32 +40,56 @@ struct event_t {
 
 BPF_PERF_OUTPUT(events);
 
-int trace_tcp_recv(struct pt_regs *ctx, struct sock *sk) {
-    // Only care about TCP sockets in LISTEN state (SYN received)
-    u8 state = sk->__sk_common.skc_state;
-    // TCP_NEW_SYN_RECV = 12, TCP_SYN_RECV = 3
-    // But inet_csk_reqsk_queue_hash_add is better — let's just
-    // trace tcp_v4_syn_recv_sock which fires on SYN for listen sockets
-
-    u16 family = sk->__sk_common.skc_family;
-    if (family != AF_INET)
+// SYN to an open port: sk is the listening socket, so the remote address
+// has to come from the packet's IP header, not from sk
+int trace_tcp_recv(struct pt_regs *ctx, struct sock *sk, struct sk_buff *skb) {
+    if (sk->__sk_common.skc_family != AF_INET)
         return 0;
+
+    struct iphdr iph;
+    bpf_probe_read_kernel(&iph, sizeof(iph), skb->head + skb->network_header);
 
     struct event_t evt = {};
     evt.pid = bpf_get_current_pid_tgid() >> 32;
-    evt.saddr = sk->__sk_common.skc_daddr;     // remote addr
-    evt.daddr = sk->__sk_common.skc_rcv_saddr; // local addr
-    struct inet_sock *inet = inet_sk(sk);
-    evt.lport = sk->__sk_common.skc_num;        // local port (host order)
+    evt.saddr = iph.saddr;
+    evt.daddr = iph.daddr;
+    evt.lport = sk->__sk_common.skc_num;    // local port (host order)
     bpf_get_current_comm(&evt.comm, sizeof(evt.comm));
 
     events.perf_submit(ctx, &evt, sizeof(evt));
     return 0;
 }
+
+// SYN to a closed port: there is no socket and the kernel answers with a
+// RST. In that RST, saddr is the probed local address and daddr the scanner.
+TRACEPOINT_PROBE(tcp, tcp_send_reset) {
+    if (args->skaddr != 0)
+        return 0;
+
+    struct sockaddr_in src = {}, dst = {};
+    __builtin_memcpy(&src, args->saddr, sizeof(src));
+    __builtin_memcpy(&dst, args->daddr, sizeof(dst));
+    if (src.sin_family != AF_INET)
+        return 0;
+
+    struct event_t evt = {};
+    evt.pid = bpf_get_current_pid_tgid() >> 32;
+    evt.saddr = dst.sin_addr.s_addr;
+    evt.daddr = src.sin_addr.s_addr;
+    evt.lport = ntohs(src.sin_port);
+    bpf_get_current_comm(&evt.comm, sizeof(evt.comm));
+
+    events.perf_submit(args, &evt, sizeof(evt));
+    return 0;
+}
 """
 
-b = BPF(text=bpf_text)
-# tcp_v4_conn_request fires on incoming SYN to a LISTEN socket
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
+# tcp_v4_conn_request fires on an incoming SYN to a LISTEN socket; the
+# tcp_send_reset tracepoint (closed ports) attaches itself
 b.attach_kprobe(event="tcp_v4_conn_request", fn_name="trace_tcp_recv")
 
 def inet_ntoa(addr):
@@ -98,8 +123,8 @@ def handle_event(cpu, data, size):
     if unique_ports >= args.threshold:
         if src_ip not in alerted:
             ports_hit = sorted(set(p for p, t in connections[src_ip]))
-            print(f"{ts:<10} {src_ip:<18} {'—':<12} "
-                  f"⚠️  SCAN DETECTED! {unique_ports} ports: {ports_hit}")
+            print(f"{ts:<10} {src_ip:<18} {'-':<12} "
+                  f"SCAN DETECTED: {unique_ports} ports: {ports_hit}")
             alerted.add(src_ip)
     else:
         print(f"{ts:<10} {src_ip:<18} {port:<12} "
@@ -111,11 +136,11 @@ try:
     while True:
         b.perf_buffer_poll()
 except KeyboardInterrupt:
-    print("\n\nSummary — source IPs that triggered alerts:")
+    print("\n\nSummary: source IPs that triggered alerts")
     if alerted:
         for ip in sorted(alerted):
             ports = sorted(set(p for p, t in connections[ip]))
-            print(f"  {ip}: {len(ports)} unique ports — {ports}")
+            print(f"  {ip}: {len(ports)} unique ports: {ports}")
     else:
         print("  None detected.")
     print("Done.")

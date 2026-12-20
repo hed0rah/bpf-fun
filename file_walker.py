@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Walk a directory reading files, and write a log — 2s pause between each."""
+"""Walk a directory reading files, and write a log, pausing 2s between files."""
 
 import os
 import sys

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Catch slow syscalls — find what's blocking your app.
+"""Catch slow syscalls to find what is blocking your app.
 
 Shows any syscall that takes longer than a threshold (default 10ms).
 Perfect for finding slow disk I/O, blocking network calls, lock contention.
@@ -13,8 +13,10 @@ Usage:
 
 import sys
 import argparse
+import signal
 import time
 from bcc import BPF
+from bcc.syscall import syscall_name as syscall_name_bytes
 
 parser = argparse.ArgumentParser()
 parser.add_argument("comm", nargs="?", default=None, help="filter by process name")
@@ -76,38 +78,9 @@ TRACEPOINT_PROBE(raw_syscalls, sys_exit) {
 bpf_text = bpf_text.replace("THRESHOLD_NS", str(threshold_ns))
 b = BPF(text=bpf_text)
 
-# Build syscall name table (NR -> name)
-import os
-syscall_names = {}
-try:
-    # Read from the audit subsystem or just use the constants
-    with open("/usr/include/asm-generic/unistd.h") as f:
-        for line in f:
-            if line.startswith("#define __NR_") and "NR3264" not in line:
-                parts = line.split()
-                if len(parts) >= 3:
-                    name = parts[1].replace("__NR_", "")
-                    try:
-                        syscall_names[int(parts[2])] = name
-                    except ValueError:
-                        pass
-except FileNotFoundError:
-    pass
-
-# Fallback: try ausyscall if available
-if not syscall_names:
-    try:
-        import subprocess
-        result = subprocess.run(["ausyscall", "--dump"], capture_output=True, text=True)
-        for line in result.stdout.strip().split("\n")[1:]:
-            parts = line.split()
-            if len(parts) == 2:
-                syscall_names[int(parts[0])] = parts[1]
-    except FileNotFoundError:
-        pass
-
 def syscall_name(nr):
-    return syscall_names.get(nr, f"syscall_{nr}")
+    # bcc maps numbers for the running arch; asm-generic/unistd.h is arm64's table
+    return syscall_name_bytes(nr).decode()
 
 def fmt_latency(ns):
     if ns >= 1_000_000_000:
@@ -149,8 +122,14 @@ def handle_event(cpu, data, size):
 
 b["events"].open_perf_buffer(handle_event)
 
-try:
-    while True:
-        b.perf_buffer_poll()
-except KeyboardInterrupt:
-    print("\nDone.")
+# a KeyboardInterrupt raised inside the ctypes callback is swallowed, so a busy
+# trace would ignore Ctrl-C; set a flag instead and poll with a timeout
+stop = False
+def on_sigint(signum, frame):
+    global stop
+    stop = True
+signal.signal(signal.SIGINT, on_sigint)
+
+while not stop:
+    b.perf_buffer_poll(timeout=200)
+print("\nDone.")

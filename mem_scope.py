@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mem_scope — Real-time memory allocation visibility with eBPF.
+"""mem_scope: real-time memory allocation visibility with eBPF.
 
 Traces mmap, munmap, brk, and page fault syscalls at the kernel level.
 Shows which processes are requesting memory, how much, and how fast they grow.
@@ -126,7 +126,8 @@ BPF_PERF_OUTPUT(events);
 
 // Track mmap sizes by pid_tgid for pairing enter/exit
 BPF_HASH(mmap_sizes, u64, u64);    // pid_tgid -> requested size
-BPF_HASH(brk_addrs, u64, u64);     // pid_tgid -> old brk
+BPF_HASH(brk_pending, u64, u8);    // pid_tgid -> brk call passed filters
+BPF_TABLE("lru_hash", u32, u64, cur_brk, 10240);  // tgid -> last program break
 
 // --- mmap entry: stash the requested size ---
 TRACEPOINT_PROBE(syscalls, sys_enter_mmap) {
@@ -184,7 +185,7 @@ TRACEPOINT_PROBE(syscalls, sys_enter_munmap) {
     return 0;
 }
 
-// --- brk entry: stash current brk ---
+// --- brk entry: mark calls that pass the filters ---
 TRACEPOINT_PROBE(syscalls, sys_enter_brk) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 pid = pid_tgid >> 32;
@@ -192,25 +193,27 @@ TRACEPOINT_PROBE(syscalls, sys_enter_brk) {
     FILTER_PID
     FILTER_COMM
 
-    u64 brk = args->brk;
-    brk_addrs.update(&pid_tgid, &brk);
+    u8 one = 1;
+    brk_pending.update(&pid_tgid, &one);
     return 0;
 }
 
-// --- brk exit: compute delta ---
+// --- brk exit: growth since the last break we saw for this process ---
+// brk() returns the new program break (brk(0) just queries it), so the
+// delta is ret minus the previous return, not ret minus the argument
 TRACEPOINT_PROBE(syscalls, sys_exit_brk) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 pid = pid_tgid >> 32;
 
-    u64 *old_brk_p = brk_addrs.lookup(&pid_tgid);
-    if (old_brk_p == 0) return 0;
+    if (brk_pending.lookup(&pid_tgid) == 0) return 0;
+    brk_pending.delete(&pid_tgid);
 
-    u64 old_brk = *old_brk_p;
     u64 new_brk = (u64)args->ret;
-    brk_addrs.delete(&pid_tgid);
+    u64 *prev = cur_brk.lookup(&pid);
+    u64 old_brk = prev ? *prev : 0;
+    cur_brk.update(&pid, &new_brk);
 
-    // Only emit if brk actually changed
-    if (new_brk <= old_brk) return 0;
+    if (old_brk == 0 || new_brk <= old_brk) return 0;
 
     struct event_t evt = {};
     evt.pid = pid;
@@ -234,7 +237,7 @@ BPF_HASH(fault_map, struct fault_key_t, u64, 10240);
 int trace_page_fault(struct pt_regs *ctx) {
     u64 pid_tgid = bpf_get_current_pid_tgid();
     u32 pid = pid_tgid >> 32;
-    FILTER_SELF_KPROBE
+    FILTER_SELF
 
     struct fault_key_t key = {};
     key.pid = pid;
@@ -251,8 +254,6 @@ int trace_page_fault(struct pt_regs *ctx) {
 
 # Apply filters
 bpf_text = bpf_text.replace("FILTER_SELF",
-                             f"if (pid == {my_pid}) return 0;")
-bpf_text = bpf_text.replace("FILTER_SELF_KPROBE",
                              f"if (pid == {my_pid}) return 0;")
 
 filter_pid = ""
@@ -275,7 +276,10 @@ bpf_text = bpf_text.replace("FILTER_COMM", filter_comm)
 # Load BPF
 # ---------------------------------------------------------------------------
 
-b = BPF(text=bpf_text)
+# kernel 7.0 headers use anonymous struct members (-fms-extensions), and
+# linux/bpf.h there needs a newer uapi bpf.h than bcc 0.29 bundles; skip it
+CFLAGS = ["-fms-extensions", "-D_LINUX_BPF_H"]
+b = BPF(text=bpf_text, cflags=CFLAGS)
 
 # Attach page fault kprobe
 b.attach_kprobe(event="handle_mm_fault", fn_name="trace_page_fault")
